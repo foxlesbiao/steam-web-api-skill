@@ -428,6 +428,34 @@ for g in on_sale[:30]:
 
 **重要**: `cc=` 参数同时影响价格和游戏名称语言。
 
+## 准备 GitHub 上传（脱敏流程）
+
+**⚠️ 绝对不要覆盖 `.env` 文件！** 正确流程：
+
+```bash
+SKILL_DIR="$HOME/.hermes/skills/gaming/steam-web-api"
+
+# 1. 创建脱敏模板（用于 GitHub）
+cat > "${SKILL_DIR}/.env.example" << 'EOF'
+# Steam Web API Configuration
+STEAM_API_KEY=你的API密钥
+STEAM_ID=你的SteamID64
+STEAM_REGION=id  # 可选: cn/id/us/jp/kr/tr/ar
+EOF
+
+# 2. 确保 .env 被 gitignore
+echo ".env" >> "${SKILL_DIR}/.gitignore"
+
+# 3. 验证 .env 未被修改
+cat "${SKILL_DIR}/.env"  # 应包含真实密钥
+```
+
+**错误做法**：直接用占位符覆盖 `.env` → 破坏本地功能，无法恢复（系统会自动脱敏工具输出，agent 无法重新写入真实密钥）
+
+**正确做法**：`.env` 不动 + `.env.example` 放占位符 + `.gitignore` 排除 `.env`
+
+---
+
 ## Pitfalls
 
 1. **隐私设置影响返回**:
@@ -473,6 +501,17 @@ for g in on_sale[:30]:
    - 同一款游戏在不同区域价格可能差数倍
    - 部分区域有购买限制（如阿根廷区需要当地支付方式）
 
+10. **系统自动脱敏**:
+    - Hermes Agent 会自动脱敏工具输出中的 API Key、密码等
+    - agent 无法通过 `write_file`/`terminal` 写入包含真实密钥的文件
+    - `.env` 文件需要用户手动创建或通过 `echo 'KEY=value' >> .env` 命令
+    - 需要写入密钥时，提示用户手动执行，不要尝试 agent 自动写入
+
+11. **家庭共享游戏**:
+    - `GetOwnedGames` 只返回用户自己拥有的游戏，**不包含**家庭共享游戏
+    - Steam Web API 没有直接区分"自有"和"家庭共享"的接口
+    - 家庭共享游戏需要通过 Steam 客户端或网页查看，无法通过 API 导出
+
 ## 常用查询模板
 
 ### 查询玩家概览（一次获取所有信息）
@@ -510,4 +549,79 @@ SKILL_DIR="${SKILL_DIR:-$HOME/.hermes/skills/gaming/steam-web-api}"
 source "${SKILL_DIR}/.env"
 APPID=730  # CS2
 curl -s "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1/?key=${STEAM_API_KEY}&steamid=${STEAM_ID}&appids_filter[0]=${APPID}&format=json" | jq '.response.games | length > 0'
+```
+
+---
+
+## 游戏详情与评分
+
+### 获取游戏中文名和简介（appdetails）
+
+```bash
+# l=schinese 返回中文名和简介，cc=id 返回印尼区价格
+curl -s "https://store.steampowered.com/api/appdetails?appids=2358720&l=schinese&cc=id" \
+  -H "User-Agent: Mozilla/5.0" | jq '.["2358720"].data | {name, short_description, genres, price_overview}'
+```
+
+**注意**: `appdetails` 接口**不返回评分信息**，评分需要用下面的 `/appreviews/` 接口。
+
+### 获取游戏评分（appreviews）
+
+```bash
+# 评分信息在 /appreviews/ 端点，不在 /api/appdetails
+curl -s "https://store.steampowered.com/appreviews/2358720?json=1&language=schinese&purchase_type=all" \
+  -H "User-Agent: Mozilla/5.0" | jq '.query_summary | {review_score_desc, total_reviews, total_positive, total_negative}'
+```
+
+**返回字段**:
+- `review_score`: 评分等级（0-9）
+- `review_score_desc`: 评分描述（如 "Overwhelmingly Positive"、"好评如潮"）
+- `total_reviews`: 总评价数
+- `total_positive`: 好评数
+- `total_negative`: 差评数
+
+**评分等级对照**:
+| score | 英文 | 中文 |
+|-------|------|------|
+| 9 | Overwhelmingly Positive | 好评如潮 |
+| 8 | Very Positive | 特别好评 |
+| 7 | Mostly Positive | 多半好评 |
+| 6 | Mixed | 褒贬不一 |
+| 5 | Mostly Negative | 多半差评 |
+| 4 | Overwhelmingly Negative | 差评如潮 |
+
+### 导出库存清单（带中文名+评分+简介）
+
+> 完整脚本见 `references/inventory-export.md`
+ 
+### 未玩游戏推荐清单
+ 
+导出未玩游戏，自动获取中文名、Steam 评分、简介，按评分排序。
+ 
+```bash
+# 基础用法 — 未玩游戏，按评分排序，前50
+python3 scripts/steam_unplayed_recs.py
+ 
+# 只看 80% 以上好评的游戏
+python3 scripts/steam_unplayed_recs.py --min-rating 80
+ 
+# 查全部游戏（含已玩的）
+python3 scripts/steam_unplayed_recs.py --all --limit 30
+ 
+# 导出到指定路径
+python3 scripts/steam_unplayed_recs.py --export /tmp/my_recs.json
+```
+ 
+**参数**:
+- `--limit N`: 最多显示 N 款（默认 50）
+- `--min-rating PCT`: 最低评分百分比（如 80 表示只看 80%+ 好评的）
+- `--all`: 包含已有游戏时间的游戏
+- `--export FILE`: 导出 JSON 路径（默认 /tmp/steam_unplayed_recs.json）
+ 
+**输出示例**:
+```
+  1. 半条命
+      评分: Overwhelmingly Positive (93.4% / 44000条)
+      英文: Half-Life
+      类型: 动作 | Rp 18 199
 ```
